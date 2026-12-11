@@ -368,11 +368,37 @@ static void tps43_handle_swipe(const struct device *dev, uint8_t num_fingers, in
     }
 }
 
+static void tps43_send_click(const struct device *dev) {
+    input_report_key(dev, INPUT_BTN_0, 1, true, K_FOREVER);
+    input_report_key(dev, INPUT_BTN_0, 0, true, K_FOREVER);
+}
+
+/**
+ * @brief Sends the click of a single tap that no touch followed in time
+ *
+ * Runs on the system work queue, as tps43_work_handler does, so the two never
+ * run at the same time.
+ *
+ * @param work Pointer to the delayable work in tps43_drv_data
+ */
+static void tps43_tap_click_work_handler(struct k_work *work) {
+    struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+    struct tps43_drv_data *drv_data = CONTAINER_OF(dwork, struct tps43_drv_data, tap_click_work);
+
+    if (!drv_data->tap_click_pending) {
+        return;
+    }
+    drv_data->tap_click_pending = false;
+    LOG_INF("Single tap → LEFT BUTTON");
+    tps43_send_click(drv_data->dev);
+}
+
 /**
  * @brief Starts a tap-and-drag when a touch follows a single tap closely enough
  *
- * Presses the left button and keeps it pressed until all fingers are lifted.
- * Releasing it right away, as a quick second tap does, makes a double click.
+ * The click of the single tap is not sent. The left button is pressed once and
+ * kept pressed until all fingers are lifted, so the OS sees a single click
+ * being held rather than a double click.
  *
  * @param dev Pointer to trackpad device
  * @param is_drag_active Whether a press-and-hold already holds the left button
@@ -380,21 +406,24 @@ static void tps43_handle_swipe(const struct device *dev, uint8_t num_fingers, in
 static void tps43_handle_touch_down(const struct device *dev, bool is_drag_active) {
     const struct tps43_config *config = dev->config;
     struct tps43_drv_data *drv_data = dev->data;
-    bool armed = drv_data->tap_drag_armed;
 
-    drv_data->tap_drag_armed = false;
-    drv_data->ignore_tap = false;
-
-    if (!config->tap_drag || !armed || is_drag_active || drv_data->tap_drag_active) {
+    drv_data->second_touch = false;
+    if (!drv_data->tap_click_pending) {
         return;
     }
-    if (k_uptime_get() - drv_data->last_tap_time > config->tap_drag_timeout_ms) {
+    k_work_cancel_delayable(&drv_data->tap_click_work);
+    drv_data->tap_click_pending = false;
+
+    if (is_drag_active || drv_data->tap_drag_active ||
+        k_uptime_get() - drv_data->last_tap_time > config->tap_drag_timeout_ms) {
+        LOG_INF("Single tap → LEFT BUTTON");
+        tps43_send_click(dev);
         return;
     }
 
     LOG_INF("Touch after a single tap - TAP-AND-DRAG (HOLD LEFT BUTTON)");
     drv_data->tap_drag_active = true;
-    drv_data->ignore_tap = true;
+    drv_data->second_touch = true;
     input_report_key(dev, INPUT_BTN_0, 1, true, K_FOREVER);
 }
 
@@ -474,16 +503,23 @@ static void tps43_work_handler(struct k_work *work) {
         LOG_INF("Gestures: Single=0x%02X, Multi=0x%02X", gestures_events[0], gestures_events[1]);
 
         if (gestures_events[0] & TPS43_SINGLE_TAP) {
-            if (drv_data->ignore_tap) {
-                LOG_INF("Single tap ending a tap-and-drag - ignored");
+            if (drv_data->second_touch) {
+                // A quick second tap: the press already sent plus one more click make a double click
+                drv_data->second_touch = false;
+                if (drv_data->tap_drag_active) {
+                    drv_data->double_click_pending = true;
+                } else {
+                    LOG_INF("Second tap → LEFT BUTTON");
+                    tps43_send_click(dev);
+                }
+            } else if (config->tap_drag) {
+                LOG_INF("Single tap - click waits for a tap-and-drag");
+                drv_data->tap_click_pending = true;
+                drv_data->last_tap_time = k_uptime_get();
+                k_work_schedule(&drv_data->tap_click_work, K_MSEC(config->tap_drag_timeout_ms));
             } else {
                 LOG_INF("Single tap → LEFT BUTTON");
-                input_report_key(dev, INPUT_BTN_0, 1, true, K_FOREVER);
-                input_report_key(dev, INPUT_BTN_0, 0, true, K_FOREVER);
-                if (config->tap_drag) {
-                    drv_data->tap_drag_armed = true;
-                    drv_data->last_tap_time = k_uptime_get();
-                }
+                tps43_send_click(dev);
             }
         }
         if (gestures_events[0] & (TPS43_SWIPE_UP | TPS43_SWIPE_DOWN | TPS43_SWIPE_LEFT | TPS43_SWIPE_RIGHT)) {
@@ -524,6 +560,11 @@ static void tps43_work_handler(struct k_work *work) {
         LOG_INF("Tap-and-drag end - RELEASE (RELEASE LEFT BUTTON)");
         drv_data->tap_drag_active = false;
         input_report_key(dev, INPUT_BTN_0, 0, true, K_FOREVER);
+        if (drv_data->double_click_pending) {
+            drv_data->double_click_pending = false;
+            LOG_INF("Second tap → LEFT BUTTON");
+            tps43_send_click(dev);
+        }
     }
 
     if (rel_x != 0 || rel_y != 0) {
@@ -597,9 +638,10 @@ static int tps43_reset_values(const struct device *dev) {
     drv_data->device_ready = false;
     drv_data->initialized = false;
     drv_data->drag_active = false;
+    drv_data->tap_click_pending = false;
     drv_data->tap_drag_active = false;
-    drv_data->tap_drag_armed = false;
-    drv_data->ignore_tap = false;
+    drv_data->second_touch = false;
+    drv_data->double_click_pending = false;
 
     LOG_INF("Values reset");
     return 0;
@@ -1475,6 +1517,7 @@ static int tps43_init(const struct device *dev) {
     k_sem_init(&drv_data->lock, 1, 1);
 
     k_work_init(&drv_data->work, tps43_work_handler);
+    k_work_init_delayable(&drv_data->tap_click_work, tps43_tap_click_work_handler);
 
     tps43_dump_registers(dev);
 

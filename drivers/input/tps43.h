@@ -274,16 +274,19 @@ struct tps43_drv_data {
     bool suspended;
     bool touching;
     int64_t last_three_finger_swipe_ms;
+    /*
+     * The click of a single tap waits in tap_click_work for tap-drag-timeout-ms,
+     * so that a touch within that time starts a drag with a single press.
+     */
+    struct k_work_delayable tap_click_work;
+    bool tap_click_pending;
+    int64_t last_tap_time;
     /* The left button is held by a tap-and-drag until all fingers are lifted */
     bool tap_drag_active;
-    /* A single tap that can start a tap-and-drag happened at last_tap_time */
-    bool tap_drag_armed;
-    int64_t last_tap_time;
-    /*
-     * A single tap reported before the next touch belongs to the touch that
-     * started a tap-and-drag, and its click is already sent by the held button.
-     */
-    bool ignore_tap;
+    /* The current touch started a tap-and-drag, so a tap it makes is its second tap */
+    bool second_touch;
+    /* The second tap ended while the button was held; click after the release */
+    bool double_click_pending;
 };
 
 int tps43_set_sleep(const struct device *dev, bool sleep);

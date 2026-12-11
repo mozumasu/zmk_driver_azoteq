@@ -173,6 +173,7 @@ properties:
     description: |
       Maximum time in milliseconds between a single tap and the next touch
       for that touch to start a tap-and-drag.
+      The click of a single tap is sent after this time.
 
   invert-x:
     type: boolean
