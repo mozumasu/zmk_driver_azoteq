@@ -158,6 +158,22 @@ properties:
     required: false
     description: Enable press and hold gesture
 
+  tap-drag:
+    type: boolean
+    required: false
+    description: |
+      Enable tap-and-drag. Touching the pad again within tap-drag-timeout-ms
+      of a single tap holds the left button until all fingers are lifted.
+      Requires single-tap.
+
+  tap-drag-timeout-ms:
+    type: int
+    required: false
+    default: 300
+    description: |
+      Maximum time in milliseconds between a single tap and the next touch
+      for that touch to start a tap-and-drag.
+
   invert-x:
     type: boolean
     description: If present, invert X coordinate values.

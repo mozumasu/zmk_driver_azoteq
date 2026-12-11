@@ -204,6 +204,8 @@ struct tps43_config {
 
     bool single_tap;
     bool press_and_hold;
+    bool tap_drag;
+    int32_t tap_drag_timeout_ms;
     bool two_finger_tap;
     bool scroll;
     bool zoom;
@@ -272,6 +274,16 @@ struct tps43_drv_data {
     bool suspended;
     bool touching;
     int64_t last_three_finger_swipe_ms;
+    /* The left button is held by a tap-and-drag until all fingers are lifted */
+    bool tap_drag_active;
+    /* A single tap that can start a tap-and-drag happened at last_tap_time */
+    bool tap_drag_armed;
+    int64_t last_tap_time;
+    /*
+     * A single tap reported before the next touch belongs to the touch that
+     * started a tap-and-drag, and its click is already sent by the held button.
+     */
+    bool ignore_tap;
 };
 
 int tps43_set_sleep(const struct device *dev, bool sleep);
